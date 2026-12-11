@@ -10,9 +10,9 @@ usage API before it starts.
 |---|---|---|
 | `ci.yml` | push, pull request | ruff, offline pytest, wheel + sdist |
 | `publish.yml` | `v*` tag | version check and PyPI Trusted Publishing |
-| `opencode-harden.yml` | every other UTC day, manual | `harden` + `verify`, opens a PR for review |
-| `opencode-issue.yml` | issue opened/reopened, `opencode-fix` label, manual | triage; actionable fixes are merged and closed, invalid issues are closed |
-| `opencode-pr-review.yml` | same-repo PR opened/synchronized, manual | `pr-review-fix`; fixes blockers, runs checks, merges when approved |
+| `opencode-harden.yml` | every other UTC day, manual | `harden` + `verify`; scheduled runs open a PR for review (manual defaults to plan) |
+| `opencode-issue.yml` | issue opened/reopened, `opencode-fix` label, manual | triage; in fix mode, actionable fixes are merged and closed and invalid issues are closed |
+| `opencode-pr-review.yml` | same-repo PR opened/synchronized/reopened/ready for review | `pr-review-fix`; fixes blockers, runs checks, merges when approved |
 
 ## Configuration
 
@@ -22,11 +22,12 @@ usage API before it starts.
 - Budget: `.opencode-ci.json` sets a 3pp daily soft cap, 5pp hard cap, and a
   3pp single-run warning. The ledger is cached between runs.
 - Models: the built-in chain starts with `opencode-go/deepseek-v4.1-flash`,
-  falls back to `muse-spark-1.3-contributor`, then the free
-  `longcat-2.5-preview-free`.
-- Variables: `OPENCODE_ISSUE_AUTOFIX=true` and
-  `OPENCODE_ISSUE_AUTOMERGE=true` drive issue automation;
-  `OPENCODE_PR_AUTOMERGE=true` enables PR auto-merge.
+  falls back to `opencode-go/muse-spark-1.3-contributor`, then the free
+  `opencode-go/longcat-2.5-preview-free`.
+- Variables: `OPENCODE_ISSUE_AUTOFIX=true` makes opened/reopened issues run
+  in fix mode. Issue and PR auto-merge are on by default; set
+  `OPENCODE_ISSUE_AUTOMERGE=false` or `OPENCODE_PR_AUTOMERGE=false` to
+  disable them.
 
 ## Safety
 
