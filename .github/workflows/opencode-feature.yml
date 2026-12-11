@@ -83,6 +83,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      actions: write
       id-token: write
     env:
       FEATURE_MODE: ${{ github.event_name == 'schedule' && 'apply' || inputs.mode }}
@@ -218,11 +219,11 @@ jobs:
           retention-days: 14
 
       - name: Open pull request
+        id: pr
         if: success() && env.FEATURE_MODE == 'apply' && steps.changes.outputs.changed == 'true'
         uses: peter-evans/create-pull-request@v8
         with:
-          # GITHUB_TOKEN keeps this PR out of the PR-review bot loop; it is a
-          # human-review artifact.
+          # The PR is dispatched to opencode-pr-review.yml below.
           token: ${{ secrets.GITHUB_TOKEN }}
           base: ${{ github.event.repository.default_branch }}
           branch: opencode/feature-${{ github.run_id }}
@@ -245,6 +246,15 @@ jobs:
             README.md
             .gitignore
           body-path: ${{ runner.temp }}/pr-body.md
+
+      - name: Trigger PR review
+        if: steps.pr.outputs.pull-request-number != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run opencode-pr-review.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            -f pr="${{ steps.pr.outputs.pull-request-number }}"
 
       - name: Skipped (budget)
         if: steps.gate.outputs.should_run != 'true'

@@ -90,6 +90,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      actions: write
       id-token: write
     env:
       HARDEN_MODE: ${{ github.event_name == 'schedule' && 'apply' || inputs.mode }}
@@ -231,6 +232,7 @@ jobs:
           retention-days: 14
 
       - name: Open pull request
+        id: pr
         if: success() && env.HARDEN_MODE == 'apply' && steps.changes.outputs.changed == 'true'
         uses: peter-evans/create-pull-request@v8
         with:
@@ -277,6 +279,15 @@ jobs:
 
             The workflow ran `uv sync --locked`, `ruff check`, and the offline
             pytest suite before opening this PR. Nothing merges automatically.
+
+      - name: Trigger PR review
+        if: steps.pr.outputs.pull-request-number != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run opencode-pr-review.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            -f pr="${{ steps.pr.outputs.pull-request-number }}"
 
       - name: Skipped (budget)
         if: steps.gate.outputs.should_run != 'true'
