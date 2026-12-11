@@ -29,6 +29,10 @@ usage API before it starts.
   `OPENCODE_ISSUE_AUTOMERGE=false` or `OPENCODE_PR_AUTOMERGE=false` to
   disable them.
 
+Hardening and feature PRs are bot-authored, so those workflows dispatch
+`opencode-pr-review.yml` with the PR number; GitHub holds the bot's own
+`pull_request` runs for approval.
+
 ## Safety
 
 Automatic PR and issue runs are limited to same-repository, non-draft work
