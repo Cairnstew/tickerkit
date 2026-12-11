@@ -5,8 +5,10 @@ Three implementations of the async :class:`Cache` protocol:
 * :class:`MemoryCache` — the default. Fast, per-process, ephemeral.
 * :class:`SQLiteCache` — a single-file disk cache that can be committed to git. Values
   are stored as canonical JSON (deterministic bytes for identical data), the database is
-  bounded by :class:`CacheLimits`, and eviction is TTL-first then LRU. The file is the
-  whole cache — no WAL/shm sidecars — so it stays a single small artifact on disk.
+  bounded by :class:`CacheLimits`, and eviction is TTL-first then LRU. Non-JSON values
+  are pickled and decoded through a restricted unpickler, since a committed cache file is
+  not trusted input. The file is the whole cache — no WAL/shm sidecars — so it stays a
+  single small artifact on disk.
 * :class:`NullCache` — stores nothing; used when caching is disabled.
 
 The cache exists purely so repeated calls do not burn free-tier quota.
@@ -16,6 +18,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import datetime
+import decimal
+import io
 import json
 import pickle
 import sqlite3
@@ -125,7 +130,7 @@ def _encode(value: Any) -> tuple[str, str]:
 
     ``sort_keys`` + compact separators mean identical data always produces identical
     payload bytes. Anything not JSON-native falls back to pickled base64 (second tuple
-    element carries the format tag).
+    element carries the format tag); :func:`_decode` reads it restricted.
     """
     try:
         return (
@@ -139,12 +144,46 @@ def _encode(value: Any) -> tuple[str, str]:
         return blob, "pickle"
 
 
+#: Globals a pickle payload may reference. The SQLite cache is explicitly
+#: git-trackable, so its bytes can come from a file the process did not write; an
+#: unrestricted ``pickle.loads`` would turn a committed cache into arbitrary code
+#: execution. Only the value types the fallback path actually needs are importable.
+_SAFE_PICKLE_GLOBALS: dict[tuple[str, str], Any] = {
+    ("datetime", "datetime"): datetime.datetime,
+    ("datetime", "date"): datetime.date,
+    ("datetime", "time"): datetime.time,
+    ("datetime", "timedelta"): datetime.timedelta,
+    ("datetime", "timezone"): datetime.timezone,
+    ("decimal", "Decimal"): decimal.Decimal,
+}
+
+
+class _RestrictedUnpickler(pickle.Unpickler):
+    """A pickle loader that refuses to import arbitrary globals.
+
+    ``pickle.loads`` executes whatever callables a payload names. Because a cache file
+    is designed to be committed to git and replayed by another checkout, treating it as
+    trusted input would make a poisoned cache file a remote-code-execution vector. This
+    loader allows only the safe, serialisable value types above.
+    """
+
+    def find_class(self, module: str, name: str) -> Any:
+        try:
+            return _SAFE_PICKLE_GLOBALS[(module, name)]
+        except KeyError:
+            raise pickle.UnpicklingError(
+                f"refusing to unpickle {module}.{name}; cache payloads may only "
+                "reference datetime and decimal value types"
+            ) from None
+
+
 def _decode(payload: str, fmt: str) -> Any:
     if fmt == "json":
         return json.loads(payload)
-    # Pickle payloads are only created by this process from trusted in-process values;
-    # never point the cache at a file you do not control.
-    return pickle.loads(base64.b64decode(payload.encode("ascii")))
+    if fmt == "pickle":
+        raw = base64.b64decode(payload.encode("ascii"))
+        return _RestrictedUnpickler(io.BytesIO(raw)).load()
+    raise ValueError(f"unknown cache payload format {fmt!r}")
 
 
 class SQLiteCache:
@@ -154,7 +193,9 @@ class SQLiteCache:
 
     * ``key``            TEXT PRIMARY KEY — provider-assigned, e.g. ``cg:coins/list``.
     * ``payload``        TEXT — canonical JSON (or base64 pickle in the fallback path).
-    * ``payload_format`` TEXT — ``json`` or ``pickle``.
+    * ``payload_format`` TEXT — ``json`` or ``pickle``. Pickle payloads are decoded with
+      a restricted unpickler that permits only datetime/decimal values, never arbitrary
+      imports.
     * ``ttl``            REAL — seconds. Negative means **never expire** (immortal,
       useful for long-lived history data you want to keep in git). Zero matches
       :class:`MemoryCache` and expires immediately. Positive expires ``ttl`` seconds

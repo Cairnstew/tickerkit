@@ -41,7 +41,9 @@ def _header_int(headers: httpx.Headers, *names: str) -> int | None:
         if raw:
             try:
                 return int(float(raw))
-            except ValueError:
+            except (ValueError, OverflowError):
+                # Non-numeric or non-finite header (e.g. "inf"): report no budget
+                # rather than letting an upstream header crash the error path.
                 continue
     return None
 
@@ -65,7 +67,7 @@ def parse_retry_after(
 
                 delta = parsedate_to_datetime(raw).timestamp() - now
                 return max(0.0, min(ceiling, delta))
-            except (TypeError, ValueError, IndexError):
+            except (TypeError, ValueError, IndexError, OverflowError, OSError):
                 pass
     # CoinGecko/DefiLlama style: reset is an epoch timestamp or a seconds-from-now count.
     for name in ("x-ratelimit-reset", "ratelimit-reset", "x-rate-limit-reset"):

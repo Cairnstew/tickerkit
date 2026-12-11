@@ -543,40 +543,7 @@ def render_history_markdown(
 
 def history_to_records(result: HistoryResult) -> dict[str, list[dict[str, Any]]]:
     """Normalised row lists for history — the analogue of :func:`to_records`."""
-    history: list[dict[str, Any]] = []
-    for series in result.series:
-        for candle in series.candles:
-            history.append(
-                {
-                    "source": series.source,
-                    "symbol": series.symbol,
-                    "timeframe": series.timeframe,
-                    "kind": series.kind,
-                    "timestamp": candle.timestamp,
-                    "open": candle.open,
-                    "high": candle.high,
-                    "low": candle.low,
-                    "close": candle.close,
-                    "volume": candle.volume,
-                }
-            )
-    consensus: list[dict[str, Any]] = []
-    if result.consensus is not None:
-        for candle in result.consensus.candles:
-            consensus.append(
-                {
-                    "timestamp": candle.timestamp,
-                    "open": candle.open,
-                    "high": candle.high,
-                    "low": candle.low,
-                    "close": candle.close,
-                    "volume": candle.volume,
-                    "sources": ",".join(candle.sources),
-                    "n": candle.n,
-                    "spread_pct": candle.spread_pct,
-                }
-            )
-    return {"history": history, "consensus": consensus}
+    return result.to_records()
 
 
 def history_flat_metrics(result: HistoryResult) -> dict[str, Any]:

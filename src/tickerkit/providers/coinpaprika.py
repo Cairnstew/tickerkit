@@ -45,7 +45,7 @@ Facts this adapter depends on, all observed against the live keyless API:
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any, cast
 
 from ..capabilities import Capability
@@ -56,7 +56,7 @@ from ..models import (
     Market,
     finite,
 )
-from ..normalise import first_link, link_tuple, parse_iso
+from ..normalise import epoch_s_to_utc, first_link, link_tuple, parse_iso
 from ..resolve import ResolvedAsset, normalise_query
 from .base import Provider, provenance_for
 
@@ -90,10 +90,13 @@ def _blogs(value: Any) -> tuple[str, ...]:
 
 
 def parse_epoch(value: Any) -> datetime | None:
-    """CoinPaprika returns some timestamps as integer unix seconds, not ISO strings."""
-    if isinstance(value, int | float) and not isinstance(value, bool) and value > 0:
-        return datetime.fromtimestamp(value, tz=UTC)
-    return None
+    """CoinPaprika returns some timestamps as integer unix seconds, not ISO strings.
+
+    Delegates range/bool handling to :func:`normalise.epoch_s_to_utc`: a bad upstream
+    value (including one outside the platform's timestamp range) is a missing field, not
+    an exception escaping the provider.
+    """
+    return epoch_s_to_utc(value)
 
 
 class CoinPaprikaProvider(Provider):

@@ -132,20 +132,16 @@ class DefiLlamaProvider(Provider):
         asset = ResolvedAsset(query=query, symbol=symbol)
 
         protocols = await self._protocols()
-        rows: list[dict[str, Any]] = []
-        if True:
-            exact = [
-                r for r in protocols if str(r.get("symbol") or "").upper() == symbol
-            ]
-            named = [r for r in exact if str(r.get("name") or "").upper() == symbol]
-            # A symbol shared by many protocols is not a resolution; only accept a
-            # unique match, otherwise TVL would be arbitrary.
-            if len(named) == 1:
-                rows = named
-            elif len(exact) == 1:
-                rows = exact
-            else:
-                rows = []
+        exact = [r for r in protocols if str(r.get("symbol") or "").upper() == symbol]
+        named = [r for r in exact if str(r.get("name") or "").upper() == symbol]
+        # A symbol shared by many protocols is not a resolution; only accept a unique
+        # match, otherwise TVL would be arbitrary.
+        if len(named) == 1:
+            rows = named
+        elif len(exact) == 1:
+            rows = exact
+        else:
+            rows = []
 
         if not rows:
             return None
