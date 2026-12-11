@@ -14,6 +14,9 @@ Every formatter degrades predictably: ``None`` renders as ``-`` (or ``n/a``), ne
 
 from __future__ import annotations
 
+import csv
+import io
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
@@ -22,6 +25,7 @@ from .models import (
     HistoryCoverage,
     HistoryResult,
     TickerSnapshot,
+    jsonify,
     utcnow,
 )
 
@@ -618,6 +622,36 @@ def history_flat_metrics(result: HistoryResult) -> dict[str, Any]:
 # --------------------------------------------------------------------------- pipelines
 
 
+def rows_to_csv(rows: Sequence[Mapping[str, Any]]) -> str:
+    """Render pipeline rows as CSV, one header and one line per row.
+
+    Column order is the union of the row keys in first-seen order, so a batch of
+    snapshots keeps ``flat_metrics``' stable shape. Missing values become an empty cell —
+    never ``None``, ``null`` or ``0`` — matching the JSON form's ``null``. Datetimes are
+    rendered as ISO-8601 through :func:`~tickerkit.models.jsonify`.
+    """
+    if not rows:
+        return ""
+    columns: list[str] = []
+    for row in rows:
+        for key in row:
+            if key not in columns:
+                columns.append(key)
+    buffer = io.StringIO()
+    writer = csv.DictWriter(
+        buffer, fieldnames=columns, extrasaction="ignore", lineterminator="\n"
+    )
+    writer.writeheader()
+    for row in rows:
+        writer.writerow(
+            {
+                key: "" if (value := jsonify(row.get(key))) is None else value
+                for key in columns
+            }
+        )
+    return buffer.getvalue()
+
+
 def to_records(snap: TickerSnapshot) -> dict[str, list[dict[str, Any]]]:
     """Normalised row lists for the tabular sections — no pandas required.
 
@@ -799,6 +833,7 @@ __all__ = [
     "render_history_report",
     "render_markdown",
     "render_report",
+    "rows_to_csv",
     "snapshot_to_frame_row",
     "summary_block",
     "table",

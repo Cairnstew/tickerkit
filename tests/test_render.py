@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 from datetime import timedelta
 
@@ -46,6 +48,7 @@ from tickerkit.render import (
     quality_block,
     render_markdown,
     render_report,
+    rows_to_csv,
     summary_block,
     table,
     to_records,
@@ -352,6 +355,27 @@ class TestPipelineShapes:
         assert row["max_venue_price"] == pytest.approx(81795.5)
         assert row["mean_funding_rate"] == pytest.approx(0.0001)
         assert row["total_open_interest_quote"] == pytest.approx(7.6e9)
+
+    def test_rows_to_csv_keeps_missing_blank_and_unions_columns(self) -> None:
+        out = rows_to_csv(
+            [
+                {"symbol": "BTC", "price": 100.0, "note": None},
+                {"symbol": "ETH", "extra": "x,y"},
+            ]
+        )
+        assert out.splitlines()[0] == "symbol,price,note,extra"
+        rows = list(csv.DictReader(io.StringIO(out)))
+        assert rows[0] == {"symbol": "BTC", "price": "100.0", "note": "", "extra": ""}
+        assert rows[1] == {"symbol": "ETH", "price": "", "note": "", "extra": "x,y"}
+        assert "None" not in out
+
+    def test_rows_to_csv_renders_datetimes_as_iso(self) -> None:
+        stamp = utcnow()
+        out = rows_to_csv([{"symbol": "BTC", "generated_at": stamp}])
+        assert stamp.isoformat() in out
+
+    def test_rows_to_csv_of_nothing_is_empty(self) -> None:
+        assert rows_to_csv([]) == ""
 
 
 class TestEmptySnapshot:
