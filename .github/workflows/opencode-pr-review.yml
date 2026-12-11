@@ -68,7 +68,7 @@ jobs:
             ''|*[!0-9]*) echo "invalid PR number: $pr" >&2; exit 1 ;;
           esac
 
-          json="$(gh pr view "$pr" --json number,title,state,isDraft,headRefName,baseRefName,headRepository)"
+          json="$(gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json number,title,state,isDraft,headRefName,baseRefName,headRepository)"
           state="$(printf '%s' "$json" | jq -r '.state')"
           draft="$(printf '%s' "$json" | jq -r '.isDraft')"
           head="$(printf '%s' "$json" | jq -r '.headRefName')"
