@@ -253,7 +253,7 @@ re-reading the snapshot. Missing values are `None` (JSON `null`), never `0`.
 
 ```console
 $ tickerkit BTC --metrics        # one flat JSON row
-$ tickerkit BTC ETH --csv        # via examples/pipeline.py
+$ tickerkit BTC ETH --csv        # one CSV row per asset
 ```
 
 ---
@@ -742,6 +742,7 @@ tickerkit BTC --json                   # full JSON snapshot
 tickerkit BTC --report                 # full human-readable report
 tickerkit BTC --markdown               # the report as a fenced markdown block
 tickerkit BTC --metrics                # one flat JSON row (pipeline shape)
+tickerkit BTC ETH --csv                # one CSV metrics row per asset
 tickerkit ETH --frames ohlcv venues    # DataFrame views
 tickerkit SOL --show-errors            # tolerated errors, missing data, ambiguities
 tickerkit BTC --exchanges kraken --quote EUR
@@ -751,6 +752,7 @@ tickerkit BTC ETH --concurrency 2      # be gentler on sockets; same requests/mi
 tickerkit BTC --history --timeframe 1d --start 2017-01-01 --end 2024-01-01
 tickerkit BTC --history --report       # full history report (sources + consensus + quality)
 tickerkit BTC --history --metrics      # one flat history row with completeness flags
+tickerkit BTC --history --csv          # consensus candles as CSV (or every source candle)
 tickerkit BTC --history --frames       # history + consensus DataFrames
 tickerkit cache stats                  # disk-cache size / bounds / expiry (prune, vacuum, clear)
 ```

@@ -4,6 +4,7 @@
     tickerkit ETH --summary
     tickerkit BTC --frames ohlcv venues
     tickerkit BTC ETH SOL --metrics
+    tickerkit BTC ETH SOL --csv
 
 More than one ticker is fetched concurrently under a shared rate limit, so a watchlist
 costs the same requests-per-minute as a single ticker.
@@ -25,10 +26,12 @@ from .render import (
     flat_metrics,
     history_flat_metrics,
     history_summary_block,
+    history_to_records,
     render_history_markdown,
     render_history_report,
     render_markdown,
     render_report,
+    rows_to_csv,
 )
 
 
@@ -71,6 +74,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--metrics",
         action="store_true",
         help="print one flat JSON row of scalar metrics (for pipelines)",
+    )
+    parser.add_argument(
+        "--csv",
+        action="store_true",
+        help=(
+            "print CSV: one flat metrics row per snapshot, or the history consensus "
+            "candles (or every source candle when there is no consensus)"
+        ),
     )
     parser.add_argument(
         "--frames",
@@ -220,6 +231,10 @@ async def _run_history(args: argparse.Namespace) -> int:
 
     if args.frames is not None:
         _print_frames(result.to_dataframes(), args.frames)
+    elif args.csv:
+        records = history_to_records(result)
+        rows = records["consensus"] or records["history"]
+        print(rows_to_csv(rows), end="")
     elif args.metrics:
         print(json.dumps(jsonify(history_flat_metrics(result)), indent=2, default=str))
     elif args.report:
@@ -252,6 +267,10 @@ async def _run(args: argparse.Namespace) -> int:
         for snap in snapshots:
             _banner(snap, len(snapshots))
             _print_frames(snap.to_dataframes(), args.frames)
+    elif args.csv:
+        # One row per asset, same columns as --metrics. No banners: the output must stay
+        # parseable as a single CSV document even for a watchlist.
+        print(rows_to_csv([flat_metrics(snap) for snap in snapshots]), end="")
     elif args.metrics:
         # One flat row per asset: the pipeline-friendly shape. A single ticker keeps the
         # bare-object shape so existing one-shot pipelines keep parsing unchanged.

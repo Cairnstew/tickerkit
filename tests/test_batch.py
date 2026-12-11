@@ -16,8 +16,11 @@ that would catch them look almost identical to tests that would pass either way.
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import json
 import time
+from datetime import UTC, datetime
 from typing import Any, ClassVar
 from unittest.mock import MagicMock
 
@@ -29,7 +32,18 @@ from tickerkit import Config, RateLimitExceeded, TickerKit
 from tickerkit.capabilities import Capability
 from tickerkit.core import TickerKit as CoreTickerKit
 from tickerkit.http import HttpClient, RateLimiter
-from tickerkit.models import Market, TickerSnapshot
+from tickerkit.models import (
+    ConsensusCandle,
+    DataQuality,
+    HistoryCandle,
+    HistoryConsensus,
+    HistoryRequest,
+    HistoryResult,
+    HistorySeries,
+    Identity,
+    Market,
+    TickerSnapshot,
+)
 from tickerkit.providers.base import Provider
 from tickerkit.providers.coingecko import CoinGeckoProvider
 from tickerkit.resolve import ResolvedAsset
@@ -513,6 +527,81 @@ class TestCommandLine:
         monkeypatch.setattr(cli, "aget_tickers", self._fake_snapshots([]))
         cli.main(["BTC", "ETH", "--metrics"])
         assert len(json.loads(capsys.readouterr().out)) == 2
+
+    def test_csv_is_one_parseable_row_per_snapshot(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        async def fake(tickers: Any, **_: Any) -> Any:
+            return [
+                TickerSnapshot(
+                    identity=Identity(symbol=str(t), name=str(t)),
+                    market=Market(quote_currency="USD", consensus_price=100.0),
+                    data_quality=DataQuality(),
+                    query=str(t),
+                )
+                for t in tickers
+            ]
+
+        from tickerkit import cli
+
+        monkeypatch.setattr(cli, "aget_tickers", fake)
+        assert cli.main(["BTC", "ETH", "--csv"]) == 0
+        out = capsys.readouterr().out
+        rows = list(csv.DictReader(io.StringIO(out)))
+        assert [row["symbol"] for row in rows] == ["BTC", "ETH"]
+        assert rows[0]["price"] == "100.0"
+        assert "=====" not in out
+
+    def test_history_csv_emits_consensus_candles(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        moment = datetime(2024, 1, 1, tzinfo=UTC)
+        candle = HistoryCandle(
+            timestamp=moment, close=100.0, open=99.0, high=101.0, low=98.0, volume=5.0
+        )
+        result = HistoryResult(
+            identity=Identity(symbol="BTC"),
+            request=HistoryRequest(timeframe="1d"),
+            data_quality=DataQuality(),
+            series=(
+                HistorySeries(
+                    source="ccxt:binance",
+                    symbol="BTC",
+                    timeframe="1d",
+                    quote_currency="USD",
+                    candles=(candle,),
+                ),
+            ),
+            consensus=HistoryConsensus(
+                timeframe="1d",
+                quote_currency="USD",
+                method="single_source",
+                inputs=("ccxt:binance",),
+                candles=(
+                    ConsensusCandle(
+                        timestamp=moment,
+                        close=100.0,
+                        open=99.0,
+                        high=101.0,
+                        low=98.0,
+                        volume=5.0,
+                        sources=("ccxt:binance",),
+                        n=1,
+                    ),
+                ),
+            ),
+        )
+
+        async def fake(*_: Any, **__: Any) -> Any:
+            return result
+
+        from tickerkit import cli
+
+        monkeypatch.setattr(cli, "aget_history", fake)
+        assert cli.main(["BTC", "--history", "--csv"]) == 0
+        rows = list(csv.DictReader(io.StringIO(capsys.readouterr().out)))
+        assert rows[0]["close"] == "100.0"
+        assert rows[0]["sources"] == "ccxt:binance"
 
     def test_summary_blocks_are_labelled(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
