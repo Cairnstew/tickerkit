@@ -37,10 +37,6 @@ on:
         description: "Focus area (blank = the whole project)"
         type: string
         default: ""
-      max-files:
-        description: "Change budget passed to the templates"
-        type: string
-        default: "12 files"
 
 permissions:
   contents: read
@@ -115,7 +111,7 @@ jobs:
 
       - name: Check usage budget
         id: gate
-        uses: Cairnstew/opencode-ci@v0.4.0
+        uses: Cairnstew/opencode-ci@v0.5.0
         with:
           command: gate
           oidc: true
@@ -133,14 +129,13 @@ jobs:
       - name: Harden and modularize
         id: harden
         if: steps.gate.outputs.should_run == 'true'
-        uses: Cairnstew/opencode-ci@v0.4.0
+        uses: Cairnstew/opencode-ci@v0.5.0
         with:
           command: run
           prompt-template: harden
           vars: |
             mode=${{ env.HARDEN_MODE }}
             scope=${{ inputs.scope }}
-            max_files=${{ inputs.max-files }}
           agent: build
           artifacts-dir: .opencode-ci
           timeout: 45m
@@ -169,13 +164,12 @@ jobs:
       - name: Verify the change
         id: verify
         if: steps.harden.outputs.exit_code == '0'
-        uses: Cairnstew/opencode-ci@v0.4.0
+        uses: Cairnstew/opencode-ci@v0.5.0
         with:
           command: run
           prompt-template: verify
           vars: |
             mode=${{ env.HARDEN_MODE == 'apply' && 'fix' || 'report' }}
-            max_files=${{ inputs.max-files }}
           context: ${{ steps.harden.outputs.response_file }}
           agent: build
           artifacts-dir: .opencode-ci/verify
@@ -268,7 +262,6 @@ jobs:
 
             - Mode: `${{ env.HARDEN_MODE }}`
             - Scope: `${{ inputs.scope || 'whole project' }}`
-            - Change budget: `${{ inputs.max-files || '12 files' }}`
             - Model: `${{ steps.harden.outputs.model }}`
             - Monthly usage delta: `${{ steps.harden.outputs.monthly_delta }}pp`
             - Harden run: `${{ steps.harden.outputs.run_dir }}`
