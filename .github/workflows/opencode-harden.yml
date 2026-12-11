@@ -7,12 +7,9 @@ name: opencode harden
 # runs exactly every other UTC day. The anchor is 2026-12-11, the day this
 # workflow landed, so the first scheduled run is today.
 #
-# Auth (one-time setup), either:
-#   * OIDC: a Console credential scoped to the `production` environment, with
-#     this GitHub identity linked at https://opencode.ai/console, or
-#   * a repo/environment secret `OPENCODE_API_KEY` (OIDC falls back to it).
-# The job declares `environment: production` because environment-scoped
-# credentials require the matching environment.
+# Auth: OIDC via the `production` environment credential
+# (client id sk_8bb5b7cb-f772-4b85-a24a-d114974e9084). The job declares
+# `environment: production` because environment-scoped credentials require it.
 #
 # Safety envelope:
 #   * the usage gate runs before any paid step;
@@ -122,6 +119,7 @@ jobs:
         with:
           command: gate
           oidc: true
+          oidc-client-id: sk_8bb5b7cb-f772-4b85-a24a-d114974e9084
           opencode-api-key: ${{ secrets.OPENCODE_API_KEY }}
           exit-on: never
 
@@ -147,6 +145,7 @@ jobs:
           artifacts-dir: .opencode-ci
           timeout: 45m
           oidc: true
+          oidc-client-id: sk_8bb5b7cb-f772-4b85-a24a-d114974e9084
           opencode-api-key: ${{ secrets.OPENCODE_API_KEY }}
           upload-artifacts: false
 
@@ -182,6 +181,7 @@ jobs:
           artifacts-dir: .opencode-ci/verify
           timeout: 30m
           oidc: true
+          oidc-client-id: sk_8bb5b7cb-f772-4b85-a24a-d114974e9084
           opencode-api-key: ${{ secrets.OPENCODE_API_KEY }}
           upload-artifacts: false
 
