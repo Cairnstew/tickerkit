@@ -3,9 +3,9 @@ name: opencode PR review + fix
 # Review every same-repo, non-draft PR, fix blocker/major findings, run the
 # repo's checks, and merge cleanly when the review approves.
 #
-# Auth: OIDC with the tickerkit client id. The `production` environment is
-# restricted to main, so this PR job omits `environment:` and falls back to
-# OPENCODE_API_KEY if the Console credential requires one.
+# Auth: OIDC with the Pull Requests-scoped client id
+# (sk_8207a89a-dfe0-4801-87e1-4294a902f42b). No environment: the credential
+# is scoped to refs/pull/*, so it works on PR refs.
 #
 # Safety:
 #   * Same-repository, non-draft PRs by trusted authors only; fork PRs are
@@ -76,7 +76,7 @@ jobs:
         with:
           command: gate
           oidc: true
-          oidc-client-id: sk_8bb5b7cb-f772-4b85-a24a-d114974e9084
+          oidc-client-id: sk_8207a89a-dfe0-4801-87e1-4294a902f42b
           opencode-api-key: ${{ secrets.OPENCODE_API_KEY }}
           exit-on: never
 
@@ -109,7 +109,7 @@ jobs:
           artifacts-dir: ${{ runner.temp }}/opencode-ci-run
           timeout: 30m
           oidc: true
-          oidc-client-id: sk_8bb5b7cb-f772-4b85-a24a-d114974e9084
+          oidc-client-id: sk_8207a89a-dfe0-4801-87e1-4294a902f42b
           opencode-api-key: ${{ secrets.OPENCODE_API_KEY }}
           upload-artifacts: false
 
