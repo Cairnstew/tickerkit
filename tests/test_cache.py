@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import os
+import pickle
+
+import pytest
 
 from tickerkit import Cache, CacheLimits, MemoryCache, NullCache, SQLiteCache
 
@@ -145,6 +150,25 @@ async def test_pickle_fallback_for_non_json(tmp_path) -> None:
         value = {"dt": __import__("datetime").datetime(2024, 1, 1)}
         await cache.set("k", value, ttl=60)
         assert await cache.get("k") == value
+    finally:
+        cache.close()
+
+
+async def test_pickle_payload_cannot_import_arbitrary_globals(tmp_path) -> None:
+    """A committed cache file is untrusted; loading it must not execute code."""
+    cache = _cache(tmp_path)
+    try:
+        payload = base64.b64encode(pickle.dumps(os.system)).decode("ascii")
+        with cache._lock:
+            cache._conn.execute(
+                "INSERT OR REPLACE INTO entries("
+                "key, payload, payload_format, ttl, stored_ms, last_used_ms"
+                ") VALUES (?, ?, 'pickle', -1, 0, 0)",
+                ("evil", payload),
+            )
+            cache._conn.commit()
+        with pytest.raises(pickle.UnpicklingError):
+            await cache.get("evil")
     finally:
         cache.close()
 

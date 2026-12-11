@@ -113,6 +113,44 @@ class TickerKit:
         """
         return self._providers if self._providers is not None else registry()
 
+    def _make_providers(
+        self,
+        config: Config,
+        http: HttpClient,
+        capability: Capability | None = None,
+    ) -> tuple[dict[str, ProviderContext], dict[str, Provider], list[SkippedProvider]]:
+        """Instantiate the providers that can serve ``capability`` (all when ``None``).
+
+        Every orchestration path needs the same three things: a context with its own
+        per-source HTTP view, the provider instance, and the list of providers skipped
+        because they are unavailable. Keeping that construction in one place means the
+        resolver, snapshot and history paths cannot drift apart.
+        """
+        contexts: dict[str, ProviderContext] = {}
+        providers: dict[str, Provider] = {}
+        skipped: list[SkippedProvider] = []
+        for cls in self._provider_classes():
+            if capability is not None and capability not in cls.supports:
+                continue
+            ok, reason = cls.available(config)
+            if not ok:
+                skipped.append(
+                    SkippedProvider(provider=cls.name, reason=reason or "unavailable")
+                )
+                continue
+            context = ProviderContext(
+                config=config,
+                # A per-provider view over the shared transport: the throttle circuit
+                # breaker is per-source, so CoinGecko being exhausted must not stop
+                # DefiLlama or the exchanges from answering.
+                http=http.view(cls.name),
+                cache=self.cache,
+                limiter=self._limiter_for(cls, config),
+            )
+            contexts[cls.name] = context
+            providers[cls.name] = cls(context)
+        return contexts, providers, skipped
+
     # -- public API -------------------------------------------------------------------
 
     async def get_ticker(self, ticker: str, **overrides: Any) -> TickerSnapshot:
@@ -278,26 +316,7 @@ class TickerKit:
     ) -> TickerSnapshot:
         started = utcnow()
         asset, quality = await self._resolve(ticker, config, http, overrides)
-
-        contexts: dict[str, ProviderContext] = {}
-        providers: dict[str, Provider] = {}
-        skipped: list[SkippedProvider] = []
-        for cls in self._provider_classes():
-            ok, reason = cls.available(config)
-            if not ok:
-                skipped.append(SkippedProvider(provider=cls.name, reason=reason or "unavailable"))
-                continue
-            context = ProviderContext(
-                config=config,
-                # A per-provider view over the shared transport: the throttle circuit
-                # breaker is per-source, so CoinGecko being exhausted must not stop
-                # DefiLlama or the exchanges from answering.
-                http=http.view(cls.name),
-                cache=self.cache,
-                limiter=self._limiter_for(cls, config),
-            )
-            contexts[cls.name] = context
-            providers[cls.name] = cls(context)
+        contexts, providers, skipped = self._make_providers(config, http)
 
         # DefiLlama joins on CoinGecko's gecko_id, so hand the resolved id to it.
         if asset.coingecko_id:
@@ -388,26 +407,9 @@ class TickerKit:
     ) -> HistoryResult:
         """Fan the request out to every history-capable provider, then cross-reference."""
         started = utcnow()
-        contexts: dict[str, ProviderContext] = {}
-        providers: dict[str, Provider] = {}
-        skipped: list[SkippedProvider] = []
-        for cls in self._provider_classes():
-            if Capability.HISTORY not in cls.supports:
-                continue
-            ok, reason = cls.available(config)
-            if not ok:
-                skipped.append(
-                    SkippedProvider(provider=cls.name, reason=reason or "unavailable")
-                )
-                continue
-            context = ProviderContext(
-                config=config,
-                http=http.view(cls.name),
-                cache=self.cache,
-                limiter=self._limiter_for(cls, config),
-            )
-            contexts[cls.name] = context
-            providers[cls.name] = cls(context)
+        contexts, providers, skipped = self._make_providers(
+            config, http, Capability.HISTORY
+        )
 
         # DefiLlama joins history on the CoinGecko id, exactly as it does for TVL.
         if asset.coingecko_id:
@@ -549,24 +551,9 @@ class TickerKit:
         provenance: dict[str, Provenance] = {}
         resolved_any = False
 
-        contexts: dict[str, ProviderContext] = {}
-        resolvers: dict[str, Provider] = {}
-        skipped: list[SkippedProvider] = []
-        for cls in self._provider_classes():
-            if Capability.RESOLVE not in cls.supports:
-                continue
-            ok, reason = cls.available(config)
-            if not ok:
-                skipped.append(SkippedProvider(provider=cls.name, reason=reason or "unavailable"))
-                continue
-            context = ProviderContext(
-                config=config,
-                http=http.view(cls.name),
-                cache=self.cache,
-                limiter=self._limiter_for(cls, config),
-            )
-            contexts[cls.name] = context
-            resolvers[cls.name] = cls(context)
+        contexts, resolvers, skipped = self._make_providers(
+            config, http, Capability.RESOLVE
+        )
 
         results = await asyncio.gather(
             *(_run_capture(provider, Capability.RESOLVE, None, query=ticker)
@@ -791,19 +778,21 @@ class TickerKit:
 
 # --------------------------------------------------------------------------- helpers
 
-#: Capabilities actually fetched by the orchestrator, in a stable order.
-capability_set: frozenset[Capability] = frozenset(
-    {
-        Capability.META,
-        Capability.AGG_MARKET,
-        Capability.VENUE_TICKER,
-        Capability.ORDERBOOK,
-        Capability.TRADES,
-        Capability.OHLCV,
-        Capability.DERIVATIVES,
-        Capability.ONCHAIN,
-    }
+#: Capabilities actually fetched by the orchestrator, in a stable order. This is the
+#: single source of truth for both the ordering and the exported set.
+_ORDER: tuple[Capability, ...] = (
+    Capability.META,
+    Capability.AGG_MARKET,
+    Capability.VENUE_TICKER,
+    Capability.ORDERBOOK,
+    Capability.TRADES,
+    Capability.OHLCV,
+    Capability.DERIVATIVES,
+    Capability.ONCHAIN,
 )
+
+#: Set form of :data:`_ORDER`, kept for callers that only need membership.
+capability_set: frozenset[Capability] = frozenset(_ORDER)
 
 #: Maps a capability onto the provider method implementing it.
 _METHODS: dict[Capability, str] = {
@@ -820,18 +809,6 @@ _METHODS: dict[Capability, str] = {
 
 def _fetch_plan(supported: frozenset[Capability]) -> list[Capability]:
     return [c for c in _ORDER if c in supported]
-
-
-_ORDER: tuple[Capability, ...] = (
-    Capability.META,
-    Capability.AGG_MARKET,
-    Capability.VENUE_TICKER,
-    Capability.ORDERBOOK,
-    Capability.TRADES,
-    Capability.OHLCV,
-    Capability.DERIVATIVES,
-    Capability.ONCHAIN,
-)
 
 
 async def _run_capture(

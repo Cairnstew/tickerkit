@@ -284,8 +284,8 @@ that can be committed to git:
   cache.
 - **Deterministic bytes** — payloads are canonical JSON (`sort_keys`, compact
   separators), so identical data is identical bytes and re-committing a stable cache
-  produces no churn. Non-JSON values fall back to pickle (tagged per row); only point
-  the file at a cache you control.
+  produces no churn. Non-JSON values fall back to a restricted pickle (tagged per row)
+  that can only revive datetime/decimal values, so a committed cache cannot execute code.
 - **TTL** — positive seconds (normal entries, e.g. the default 30 s snapshot TTL),
   zero expires immediately, **negative means never** — store a deep history series
   with `ttl=-1` and it persists for offline replay.

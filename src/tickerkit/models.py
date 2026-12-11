@@ -546,15 +546,12 @@ class HistoryResult:
         """Parse JSON produced by :meth:`to_json` back into a result object."""
         return cls.from_dict(json.loads(text))
 
-    def to_dataframes(self) -> dict[str, pd.DataFrame]:
-        """Pandas views: ``history`` (long form, every source) and ``consensus``."""
-        import pandas as pd
-
-        frames: dict[str, pd.DataFrame] = {}
-        rows: list[dict[str, Any]] = []
+    def to_records(self) -> dict[str, list[dict[str, Any]]]:
+        """Normalised row lists for history — shared by the pandas and render paths."""
+        history: list[dict[str, Any]] = []
         for series in self.series:
             for candle in series.candles:
-                rows.append(
+                history.append(
                     {
                         "source": series.source,
                         "symbol": series.symbol,
@@ -568,26 +565,35 @@ class HistoryResult:
                         "volume": candle.volume,
                     }
                 )
-        if rows:
-            frames["history"] = pd.DataFrame(rows).set_index("timestamp")  # type: ignore[reportUnknownMemberType]
 
-        if self.consensus is not None and self.consensus.candles:
-            frames["consensus"] = pd.DataFrame(
-                [
+        consensus: list[dict[str, Any]] = []
+        if self.consensus is not None:
+            for candle in self.consensus.candles:
+                consensus.append(
                     {
-                        "timestamp": c.timestamp,
-                        "open": c.open,
-                        "high": c.high,
-                        "low": c.low,
-                        "close": c.close,
-                        "volume": c.volume,
-                        "sources": ",".join(c.sources),
-                        "n": c.n,
-                        "spread_pct": c.spread_pct,
+                        "timestamp": candle.timestamp,
+                        "open": candle.open,
+                        "high": candle.high,
+                        "low": candle.low,
+                        "close": candle.close,
+                        "volume": candle.volume,
+                        "sources": ",".join(candle.sources),
+                        "n": candle.n,
+                        "spread_pct": candle.spread_pct,
                     }
-                    for c in self.consensus.candles
-                ]
-            ).set_index("timestamp")  # type: ignore[reportUnknownMemberType]
+                )
+        return {"history": history, "consensus": consensus}
+
+    def to_dataframes(self) -> dict[str, pd.DataFrame]:
+        """Pandas views: ``history`` (long form, every source) and ``consensus``."""
+        import pandas as pd
+
+        frames: dict[str, pd.DataFrame] = {}
+        records = self.to_records()
+        if records["history"]:
+            frames["history"] = pd.DataFrame(records["history"]).set_index("timestamp")  # type: ignore[reportUnknownMemberType]
+        if records["consensus"]:
+            frames["consensus"] = pd.DataFrame(records["consensus"]).set_index("timestamp")  # type: ignore[reportUnknownMemberType]
         return frames
 
 

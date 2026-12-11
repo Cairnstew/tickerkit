@@ -253,21 +253,19 @@ def apply_consensus(
             )
         )
 
-    from dataclasses import replace as _replace
-
-    quality = _replace(
+    quality = replace(
         snapshot.data_quality,
         discrepancies=tuple(discrepancies),
         excluded_outliers=consensus.excluded,
         stale_flags=stale_flags(venues, config, now),
     )
-    market = _replace(
+    market = replace(
         snapshot.market,
         consensus_price=consensus.price,
         consensus_method=consensus.method_detail if consensus.price is not None else None,
         consensus_inputs=consensus.inputs,
     )
-    return _replace(snapshot, venues=venues, market=market, data_quality=quality)
+    return replace(snapshot, venues=venues, market=market, data_quality=quality)
 
 
 def _aggregated_source(snapshot: TickerSnapshot) -> str:
