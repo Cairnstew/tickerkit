@@ -17,8 +17,8 @@ usage API before it starts.
 ## Configuration
 
 - Auth: GitHub OIDC with the `production` environment for scheduled/issue
-  runs. PR review runs use OIDC without an environment and fall back to
-  `OPENCODE_API_KEY`.
+  runs and a Pull Requests-scoped credential for PR review. PR review falls
+  back to `OPENCODE_API_KEY` only if the PR credential is unavailable.
 - Budget: `.opencode-ci.json` sets a 3pp daily soft cap, 5pp hard cap, and a
   3pp single-run warning. The ledger is cached between runs.
 - Models: the built-in chain starts with `opencode-go/deepseek-v4.1-flash`,
