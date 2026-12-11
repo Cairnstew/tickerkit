@@ -16,6 +16,9 @@ build/
 result
 result-*
 
+# opencode-ci artifacts and usage ledger (scheduled harden workflow)
+.opencode-ci/
+
 # NOTE: tickerkit_cache.sqlite3 is intentionally NOT ignored — it is the git-tracked
 # disk cache (see README "Caching"). Add TICKERKIT_CACHE_MAX_BYTES tweaks here, not an
 # ignore rule, to keep it small.
