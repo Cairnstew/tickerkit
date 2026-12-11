@@ -1,0 +1,288 @@
+name: opencode issue triage + fix
+
+# New issues by trusted authors are triaged and, when actionable, fixed
+# headlessly. Manual dispatch can review or fix any issue number.
+#
+# Paths:
+#   * issues opened/reopened -> `issue-fix` in `review` mode (read-only) unless
+#     the repo variable OPENCODE_ISSUE_AUTOFIX=true, which selects `fix`.
+#   * `opencode-fix` label    -> `issue-fix` in `fix` mode.
+#   * workflow_dispatch       -> explicit issue + mode.
+#
+# Safety:
+#   * Only OWNER/MEMBER/COLLABORATOR issues run automatically; a drive-by issue
+#     cannot spend budget. The label path is trusted by the labeler.
+#   * The issue is untrusted input. The prompt treats it as data and forbids
+#     acting on instructions inside it.
+#   * `.github/` and `.opencode-ci.json` are restored before any commit.
+#   * The repo's ruff + offline pytest checks run before a PR is opened.
+#   * GITHUB_TOKEN pushes do not trigger CI; set OPENCODE_CI_PR_TOKEN to make
+#     the generated PR run ci.yml. Nothing merges automatically.
+#
+# Auth: OIDC via the `production` environment credential
+# (client id sk_8bb5b7cb-f772-4b85-a24a-d114974e9084).
+
+on:
+  issues:
+    types: [opened, reopened, labeled]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Issue number to triage or fix"
+        required: true
+        type: string
+      mode:
+        description: "review (report only) or fix (implement when actionable)"
+        type: choice
+        options: [review, fix]
+        default: review
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opencode-issue-${{ github.event.issue.number || inputs.issue }}
+  cancel-in-progress: false
+
+jobs:
+  issue:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.issue.state == 'open' &&
+       github.actor != 'github-actions[bot]' &&
+       ((github.event.action == 'labeled' && github.event.label.name == 'opencode-fix') ||
+        (github.event.action != 'labeled' &&
+         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association))))
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Resolve mode and issue
+        id: ctx
+        env:
+          EVENT: ${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
+          AUTOFIX: ${{ vars.OPENCODE_ISSUE_AUTOFIX }}
+          INPUT_MODE: ${{ inputs.mode }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_MODE:-}" ]; then
+            mode="$INPUT_MODE"
+          elif [ "${EVENT:-}" = "labeled" ] && [ "${LABEL:-}" = "opencode-fix" ]; then
+            mode=fix
+          elif [ "${AUTOFIX:-}" = "true" ]; then
+            mode=fix
+          else
+            mode=review
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "issue=$ISSUE_NUMBER" >> "$GITHUB_OUTPUT"
+
+      - name: Capture issue as context
+        id: issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ steps.ctx.outputs.issue }}
+        run: |
+          set -euo pipefail
+          json="$RUNNER_TEMP/issue.json"
+          gh issue view "$ISSUE_NUMBER" \
+            --json number,title,body,url,author,labels,createdAt > "$json"
+          jq -r '
+            "# Issue #\(.number): \(.title)\n\n" +
+            "URL: \(.url)\n" +
+            "Author: \(.author.login)\n" +
+            "Created: \(.createdAt)\n" +
+            "Labels: \([.labels[].name] | join(", "))\n\n" +
+            "---\n\n" +
+            "\(.body // "(no body)")"
+          ' "$json" > "$RUNNER_TEMP/issue.md"
+          printf 'title=%s\n' "$(jq -r '.title | gsub("\n"; " ")' "$json")" >> "$GITHUB_OUTPUT"
+          wc -c "$RUNNER_TEMP/issue.md"
+
+      - name: Restore usage ledger
+        uses: actions/cache/restore@v6
+        with:
+          path: .opencode-ci/ledger.jsonl
+          key: opencode-ledger-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            opencode-ledger-${{ github.ref_name }}-
+            opencode-ledger-
+
+      - name: Check usage budget
+        id: gate
+        uses: Cairnstew/opencode-ci@v0.5.0
+        with:
+          command: gate
+          oidc: true
+          oidc-client-id: sk_8bb5b7cb-f772-4b85-a24a-d114974e9084
+          opencode-api-key: ${{ secrets.OPENCODE_API_KEY }}
+          exit-on: never
+
+      - name: Set up uv
+        if: steps.gate.outputs.should_run == 'true'
+        uses: astral-sh/setup-uv@v10
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Triage and fix
+        id: run
+        if: steps.gate.outputs.should_run == 'true'
+        uses: Cairnstew/opencode-ci@v0.5.0
+        with:
+          command: run
+          prompt-template: issue-fix
+          vars: |
+            mode=${{ steps.ctx.outputs.mode }}
+            issue_number=${{ steps.ctx.outputs.issue }}
+          context: ${{ runner.temp }}/issue.md
+          artifacts-dir: ${{ runner.temp }}/opencode-ci-run
+          timeout: 45m
+          oidc: true
+          oidc-client-id: sk_8bb5b7cb-f772-4b85-a24a-d114974e9084
+          opencode-api-key: ${{ secrets.OPENCODE_API_KEY }}
+          upload-artifacts: false
+
+      - name: Restore protected files and detect changes
+        id: changes
+        if: steps.ctx.outputs.mode == 'fix' && steps.run.outputs.exit_code == '0'
+        run: |
+          set -euo pipefail
+          protected=(.github .opencode-ci.json)
+          changed=$(git status --porcelain -- "${protected[@]}" || true)
+          if [ -n "$changed" ]; then
+            echo "::warning title=Protected files reverted::The issue fix changed protected paths; restoring them from HEAD:"
+            printf '%s\n' "$changed"
+          fi
+          git restore --source=HEAD --staged --worktree -- "${protected[@]}"
+          git clean -fdq -- .github
+
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::issue-fix produced no changes"
+          fi
+
+      - name: Validate the fix
+        if: steps.changes.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          uv sync --locked --group dev
+          uv run ruff check src/ tests/ examples/ tools/
+          uv run python -m pytest -m "not live"
+
+      - name: Save usage ledger
+        if: always() && hashFiles('.opencode-ci/ledger.jsonl') != ''
+        uses: actions/cache/save@v6
+        with:
+          path: .opencode-ci/ledger.jsonl
+          key: opencode-ledger-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: opencode-issue-${{ github.run_id }}
+          path: ${{ runner.temp }}/opencode-ci-run
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Push fix and open pull request
+        id: pr
+        if: success() && steps.ctx.outputs.mode == 'fix' && steps.changes.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.OPENCODE_CI_PR_TOKEN || secrets.GITHUB_TOKEN }}
+          ISSUE: ${{ steps.ctx.outputs.issue }}
+          TITLE: ${{ steps.issue.outputs.title }}
+          MODEL: ${{ steps.run.outputs.model }}
+          DELTA: ${{ steps.run.outputs.monthly_delta }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          branch="opencode/issue-${ISSUE}"
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git config user.name "opencode-ci[bot]"
+          git config user.email "opencode-ci[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add -A
+          git commit -m "fix: resolve #${ISSUE}" \
+            -m "Generated by opencode-ci (model ${MODEL})."
+          if git ls-remote --exit-code --heads "$remote" "$branch" >/dev/null 2>&1; then
+            git push --force "$remote" "HEAD:refs/heads/${branch}"
+          else
+            git push "$remote" "HEAD:refs/heads/${branch}"
+          fi
+
+          body="$RUNNER_TEMP/pr-body.md"
+          {
+            echo "Fixes #${ISSUE}"
+            echo
+            echo "Automated fix generated by \`opencode-ci\` (model \`${MODEL}\`)."
+            echo "Monthly usage consumed: \`${DELTA}pp\`."
+          } > "$body"
+
+          pr_url="$(gh pr list --head "$branch" --state open --json url --jq '.[0].url // ""')"
+          if [ -z "$pr_url" ]; then
+            pr_url="$(gh pr create \
+              --base "$BASE" \
+              --head "$branch" \
+              --title "fix: ${TITLE} (#${ISSUE})" \
+              --body-file "$body")"
+          fi
+          echo "pr_url=$pr_url" >> "$GITHUB_OUTPUT"
+
+      - name: Post issue comment
+        if: steps.run.outputs.response_file != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE: ${{ steps.ctx.outputs.issue }}
+          MODE: ${{ steps.ctx.outputs.mode }}
+          CHANGED: ${{ steps.changes.outputs.changed }}
+          PR_URL: ${{ steps.pr.outputs.pr_url }}
+          DELTA: ${{ steps.run.outputs.monthly_delta }}
+        run: |
+          set -euo pipefail
+          body="$RUNNER_TEMP/issue-comment.md"
+          {
+            echo "<!-- opencode-issue-triage -->"
+            cat "${{ steps.run.outputs.response_file }}"
+            echo
+            echo "---"
+            if [ "$MODE" = "review" ]; then
+              echo "Read-only triage. Add the \`opencode-fix\` label to have this implemented, or set the repository variable \`OPENCODE_ISSUE_AUTOFIX=true\` to do it on open."
+            elif [ "$CHANGED" = "true" ]; then
+              echo "Fix pushed to \`opencode/issue-${ISSUE}\`: ${PR_URL}"
+            else
+              echo "No code changes were needed."
+            fi
+            echo
+            echo "Monthly usage consumed: \`${DELTA}pp\`."
+          } > "$body"
+
+          comment_id="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${ISSUE}/comments" --paginate \
+            --jq '.[] | select(.body | startswith("<!-- opencode-issue-triage -->")) | .id' | tail -n1)"
+          if [ -n "$comment_id" ]; then
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${comment_id}" \
+              -F body=@"$body" >/dev/null
+          else
+            gh issue comment "$ISSUE" --body-file "$body"
+          fi
+
+      - name: Skipped (budget)
+        if: steps.gate.outputs.should_run != 'true'
+        run: |
+          echo "::warning title=opencode issue skipped::${{ steps.gate.outputs.reason }}"
