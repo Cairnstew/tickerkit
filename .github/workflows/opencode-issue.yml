@@ -156,6 +156,28 @@ jobs:
           opencode-api-key: ${{ secrets.OPENCODE_API_KEY }}
           upload-artifacts: false
 
+      - name: Read verdict
+        id: verdict
+        if: steps.run.outputs.response_file != ''
+        env:
+          RESPONSE: ${{ steps.run.outputs.response_file }}
+        run: |
+          set -euo pipefail
+          # The prompt puts `VERDICT: <class>` on the first output line. Match
+          # anywhere in the response and normalize emphasis and casing, so a
+          # formatting slip cannot leave an issue open that should be closed.
+          verdict=unknown
+          if line="$(grep -m1 -E 'VERDICT:' "$RESPONSE")"; then
+            candidate="$(printf '%s' "$line" \
+              | sed -E 's/.*VERDICT:[[:space:]]*//' \
+              | tr -d '`*_' | tr -d '\r' \
+              | tr '[:upper:]' '[:lower:]' | awk '{print $1}' | tr -d ':')"
+            case "$candidate" in
+              actionable|needs-info|invalid) verdict="$candidate" ;;
+            esac
+          fi
+          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+
       - name: Restore protected files and detect changes
         id: changes
         if: steps.ctx.outputs.mode == 'fix' && steps.run.outputs.exit_code == '0'
@@ -201,9 +223,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      - name: Push fix and open pull request
+      - name: Push fix, open pull request, and merge
         id: pr
-        if: success() && steps.ctx.outputs.mode == 'fix' && steps.changes.outputs.changed == 'true'
+        if: >-
+          success() &&
+          steps.ctx.outputs.mode == 'fix' &&
+          steps.verdict.outputs.verdict == 'actionable' &&
+          steps.changes.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.OPENCODE_CI_PR_TOKEN || secrets.GITHUB_TOKEN }}
           ISSUE: ${{ steps.ctx.outputs.issue }}
@@ -211,6 +237,7 @@ jobs:
           MODEL: ${{ steps.run.outputs.model }}
           DELTA: ${{ steps.run.outputs.monthly_delta }}
           BASE: ${{ github.event.repository.default_branch }}
+          AUTOMERGE: ${{ vars.OPENCODE_ISSUE_AUTOMERGE }}
         run: |
           set -euo pipefail
           branch="opencode/issue-${ISSUE}"
@@ -243,7 +270,32 @@ jobs:
               --title "fix: ${TITLE} (#${ISSUE})" \
               --body-file "$body")"
           fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
           echo "pr_url=$pr_url" >> "$GITHUB_OUTPUT"
+
+          # Merging is what closes the issue: the `Fixes` keyword only takes
+          # effect when the pull request lands on the default branch.
+          if [ "${AUTOMERGE:-true}" = "false" ]; then
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Mergeability is computed asynchronously after `gh pr create`, so
+          # retry briefly instead of failing on a transient rejection.
+          merged=false
+          for _ in 1 2 3 4 5; do
+            if gh pr merge "$pr_url" --squash; then
+              merged=true
+              gh api --method DELETE \
+                "repos/${GITHUB_REPOSITORY}/git/refs/heads/${branch}" >/dev/null 2>&1 || true
+              break
+            fi
+            sleep 5
+          done
+          if [ "$merged" != "true" ]; then
+            echo "::warning title=opencode issue merge failed::${pr_url} is open and needs a merge (protected branch or auto-merge disabled)"
+          fi
+          echo "merged=$merged" >> "$GITHUB_OUTPUT"
 
       - name: Post issue comment
         if: steps.run.outputs.response_file != ''
@@ -251,8 +303,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ISSUE: ${{ steps.ctx.outputs.issue }}
           MODE: ${{ steps.ctx.outputs.mode }}
+          VERDICT: ${{ steps.verdict.outputs.verdict }}
           CHANGED: ${{ steps.changes.outputs.changed }}
+          MERGED: ${{ steps.pr.outputs.merged }}
           PR_URL: ${{ steps.pr.outputs.pr_url }}
+          BASE: ${{ github.event.repository.default_branch }}
           DELTA: ${{ steps.run.outputs.monthly_delta }}
         run: |
           set -euo pipefail
@@ -264,10 +319,16 @@ jobs:
             echo "---"
             if [ "$MODE" = "review" ]; then
               echo "Read-only triage. Add the \`opencode-fix\` label to have this implemented, or set the repository variable \`OPENCODE_ISSUE_AUTOFIX=true\` to do it on open."
+            elif [ "$VERDICT" = "invalid" ]; then
+              echo "Closing as \`not planned\`."
+            elif [ "$VERDICT" = "needs-info" ]; then
+              echo "Leaving this open: the section above lists what is still needed."
+            elif [ "$CHANGED" = "true" ] && [ "$MERGED" = "true" ]; then
+              echo "Fix merged to \`${BASE}\` as ${PR_URL}; closing as \`completed\`."
             elif [ "$CHANGED" = "true" ]; then
-              echo "Fix pushed to \`opencode/issue-${ISSUE}\`: ${PR_URL}"
+              echo "Fix pushed to \`opencode/issue-${ISSUE}\`: ${PR_URL} (open; merge it to close the issue)."
             else
-              echo "No code changes were needed."
+              echo "No code changes were needed; leaving this open."
             fi
             echo
             echo "Monthly usage consumed: \`${DELTA}pp\`."
@@ -280,6 +341,48 @@ jobs:
               -F body=@"$body" >/dev/null
           else
             gh issue comment "$ISSUE" --body-file "$body"
+          fi
+
+      - name: Settle the issue state
+        id: state
+        if: steps.ctx.outputs.mode == 'fix' && steps.run.outputs.exit_code == '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE: ${{ steps.ctx.outputs.issue }}
+          VERDICT: ${{ steps.verdict.outputs.verdict }}
+          CHANGED: ${{ steps.changes.outputs.changed }}
+          MERGED: ${{ steps.pr.outputs.merged }}
+        run: |
+          set -euo pipefail
+          reason=""
+          case "$VERDICT" in
+            invalid)
+              # Not a defect, already fixed, or out of scope. `not planned` is
+              # the truthful state; `completed` would claim a fix landed.
+              reason="not planned"
+              ;;
+            actionable)
+              # The merge should already have closed the issue through the
+              # `Fixes` keyword. Close explicitly when it did not, and never
+              # close while the pull request is still open.
+              if [ "$CHANGED" = "true" ] && [ "$MERGED" = "true" ]; then
+                reason="completed"
+              fi
+              ;;
+            *)
+              # needs-info and unknown verdicts stay open.
+              ;;
+          esac
+
+          if [ -z "$reason" ]; then
+            echo "state=unchanged" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$(gh issue view "$ISSUE" --json state --jq '.state')" = "OPEN" ]; then
+            gh issue close "$ISSUE" --reason "$reason"
+            echo "state=closed:${reason}" >> "$GITHUB_OUTPUT"
+          else
+            echo "state=already-closed" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Skipped (budget)
