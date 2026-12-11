@@ -142,6 +142,15 @@ jobs:
           git diff --no-color "origin/${BASE}...HEAD" > "$RUNNER_TEMP/pr.diff"
           wc -l "$RUNNER_TEMP/pr.diff"
 
+      - name: Restore trusted opencode config
+        if: steps.gate.outputs.should_run == 'true'
+        run: |
+          set -euo pipefail
+          # Never let PR-controlled code relax the agent's tool permissions.
+          if git cat-file -e "origin/${BASE}:opencode.json" 2>/dev/null; then
+            git show "origin/${BASE}:opencode.json" > opencode.json
+          fi
+
       - name: Review and fix
         id: review
         if: steps.gate.outputs.should_run == 'true'
@@ -181,14 +190,14 @@ jobs:
         if: steps.review.outputs.exit_code == '0'
         run: |
           set -euo pipefail
-          protected=(.github .opencode-ci.json)
+          protected=(.github .opencode-ci.json prompts opencode.json)
           changed=$(git status --porcelain -- "${protected[@]}" || true)
           if [ -n "$changed" ]; then
             echo "::warning title=Protected files reverted::The review changed protected paths; restoring them from HEAD:"
             printf '%s\n' "$changed"
           fi
           git restore --source=HEAD --staged --worktree -- "${protected[@]}"
-          git clean -fdq -- .github
+          git clean -fdq -- .github prompts opencode.json
 
           if [ -n "$(git status --porcelain)" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"

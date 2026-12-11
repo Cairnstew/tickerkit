@@ -151,7 +151,7 @@ jobs:
         if: env.HARDEN_MODE == 'apply' && steps.harden.outputs.exit_code == '0'
         run: |
           set -euo pipefail
-          protected=(.github .opencode-ci.json)
+          protected=(.github .opencode-ci.json prompts opencode.json)
           changed=$(git status --porcelain -- "${protected[@]}")
           if [ -z "$changed" ]; then
             exit 0
@@ -160,7 +160,7 @@ jobs:
           printf '%s\n' "$changed"
           git restore --source=HEAD --staged --worktree -- "${protected[@]}"
           # git restore does not remove untracked files
-          git clean -fdq -- .github
+          git clean -fdq -- .github prompts opencode.json
 
       - name: Verify the change
         id: verify
@@ -184,7 +184,7 @@ jobs:
         if: env.HARDEN_MODE == 'apply' && steps.harden.outputs.exit_code == '0'
         run: |
           set -euo pipefail
-          protected=(.github .opencode-ci.json)
+          protected=(.github .opencode-ci.json prompts opencode.json)
           changed=$(git status --porcelain -- "${protected[@]}")
           if [ -z "$changed" ]; then
             exit 0
@@ -193,7 +193,7 @@ jobs:
           printf '%s\n' "$changed"
           git restore --source=HEAD --staged --worktree -- "${protected[@]}"
           # git restore does not remove untracked files
-          git clean -fdq -- .github
+          git clean -fdq -- .github prompts opencode.json
 
       - name: Detect changes
         id: changes
